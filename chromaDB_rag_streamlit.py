@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Tuple
 
 import chromadb
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+import streamlit as st
 import torch
 from transformers import AutoModel, AutoTokenizer
 
@@ -41,7 +42,7 @@ class KoSrobertaEmbeddingFunction(EmbeddingFunction[Documents]):
     def __init__(self, model_name: str = EMBED_MODEL_NAME, max_length: int = MAX_LENGTH):
         self.model_name = model_name
         self.max_length = max_length
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModel.from_pretrained(model_name).to(self.device)
         self.model.eval()
@@ -193,6 +194,38 @@ def load_documents(base_dir: Path) -> List[Dict[str, Any]]:
     ]
 
 
+@st.cache_resource(show_spinner="임베딩 모델 및 ChromaDB를 초기화하는 중...")
+def init_rag_resources(db_path: str = DEFAULT_DB, collection_name: str = COLLECTION_NAME):
+    base_dir = Path(__file__).resolve().parent
+    target_db = Path(db_path)
+    if not target_db.is_absolute():
+        target_db = base_dir / target_db
+    target_db.mkdir(parents=True, exist_ok=True)
+
+    embedder = KoSrobertaEmbeddingFunction(EMBED_MODEL_NAME, MAX_LENGTH)
+    client = chromadb.PersistentClient(path=str(target_db))
+    collection = client.get_or_create_collection(
+        name=collection_name,
+        embedding_function=embedder,
+        metadata={"hnsw:space": "cosine"},
+    )
+
+    docs = load_documents(base_dir)
+    if collection.count() == 0 and docs:
+        ids = [d["id"] for d in docs]
+        texts = [d["text"] for d in docs]
+        metadatas = [d["metadata"] for d in docs]
+        embeddings = embedder.embed_texts(texts, batch_size=EMBED_BATCH)
+        collection.add(
+            ids=ids,
+            documents=texts,
+            metadatas=metadatas,
+            embeddings=embeddings,
+        )
+
+    return embedder, collection, str(target_db)
+
+
 def build_chroma_db(db_path: str = DEFAULT_DB, collection_name: str = COLLECTION_NAME) -> Tuple[int, str]:
     base_dir = Path(__file__).resolve().parent
     target_db = Path(db_path)
@@ -202,7 +235,6 @@ def build_chroma_db(db_path: str = DEFAULT_DB, collection_name: str = COLLECTION
 
     docs = load_documents(base_dir)
     embedder = KoSrobertaEmbeddingFunction(EMBED_MODEL_NAME, MAX_LENGTH)
-
     client = chromadb.PersistentClient(path=str(target_db))
     try:
         client.delete_collection(name=collection_name)
@@ -214,21 +246,60 @@ def build_chroma_db(db_path: str = DEFAULT_DB, collection_name: str = COLLECTION
         embedding_function=embedder,
         metadata={"hnsw:space": "cosine"},
     )
-
     ids = [d["id"] for d in docs]
     texts = [d["text"] for d in docs]
     metadatas = [d["metadata"] for d in docs]
     embeddings = embedder.embed_texts(texts, batch_size=EMBED_BATCH)
-
-    collection.add(
-        ids=ids,
-        documents=texts,
-        metadatas=metadatas,
-        embeddings=embeddings,
-    )
+    collection.add(ids=ids, documents=texts, metadatas=metadatas, embeddings=embeddings)
     return len(docs), str(target_db)
 
 
+def render_app() -> None:
+    st.set_page_config(page_title="HYWU 규정 RAG 검색", page_icon="📚", layout="wide")
+    st.title("📚 HYWU 규정 RAG 검색 서비스")
+    st.caption("ChromaDB + Ko-SRoBERTa 기반 문서 검색 데모")
+
+    embedder, collection, db_dir = init_rag_resources()
+
+    with st.sidebar:
+        st.subheader("DB 상태")
+        st.write(f"**컬렉션:** `{COLLECTION_NAME}`")
+        st.write(f"**저장 문서 수:** `{collection.count()}`개")
+        st.write(f"**경로:** `{db_dir}`")
+        top_k = st.slider("검색 결과 수 (Top-K)", min_value=1, max_value=5, value=3)
+
+    query = st.text_input("궁금한 규정이나 키워드를 입력하세요", placeholder="예: 수강신청 정정, 출석 미달, 휴학 절차")
+    search_clicked = st.button("검색 실행", type="primary")
+
+    if query or search_clicked:
+        q = query.strip()
+        if not q:
+            st.warning("검색어를 입력해 주세요.")
+            return
+
+        query_vec = embedder.embed_texts([q], batch_size=1)
+        results = collection.query(
+            query_embeddings=query_vec,
+            n_results=min(top_k, max(collection.count(), 1)),
+        )
+
+        docs = results.get("documents", [[]])[0]
+        metas = results.get("metadatas", [[]])[0]
+        distances = results.get("distances", [[]])[0]
+
+        if not docs:
+            st.info("일치하는 문서를 찾지 못했습니다.")
+            return
+
+        st.subheader("검색 결과")
+        for idx, (doc, meta, dist) in enumerate(zip(docs, metas, distances), start=1):
+            title = (meta or {}).get("title", f"문서 {idx}")
+            source = (meta or {}).get("source", "-")
+            score = round(1 - float(dist), 4) if dist is not None else "-"
+            with st.container(border=True):
+                st.markdown(f"**{idx}. {title}** (`출처: {source}` | `유사도: {score}`)")
+                st.write(doc)
+
+
 if __name__ == "__main__":
-    count, db_dir = build_chroma_db()
-    print(f"완료: '{COLLECTION_NAME}' 컬렉션에 {count}개 문서 저장 -> {db_dir}")
+    render_app()

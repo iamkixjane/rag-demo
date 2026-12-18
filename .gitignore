@@ -3,3 +3,7 @@
 .streamlit/secrets.toml
 .venv/
 __pycache__/
+mychroma/
+*.hash
+.DS_Store
+.idea/

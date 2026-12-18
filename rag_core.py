@@ -17,6 +17,8 @@ EMBED_BATCH = 32
 CHUNK_SIZE = 600
 CHUNK_OVERLAP = 80
 TEXT_KEYS = ("text", "content", "body", "page_content", "chunk", "조문내용", "내용", "본문")
+EXCLUDED_DIRS = {".venv", "venv", ".git", ".idea", "__pycache__", "mychroma", ".devcontainer"}
+EXCLUDED_FILES = {"requirements.txt", "pyproject.toml", "setup.py", "readme.md"}
 
 SAMPLE_DOCS: List[Dict[str, Any]] = [
     {
@@ -124,11 +126,19 @@ def _sanitize_metadata(meta: Dict[str, Any]) -> Dict[str, Any]:
     return clean
 
 
+def _is_excluded_path(path: Path) -> bool:
+    if any(part in EXCLUDED_DIRS or part.startswith(".") for part in path.parts):
+        return True
+    if path.name.lower() in EXCLUDED_FILES:
+        return True
+    return False
+
+
 def load_documents(base_dir: Path) -> List[Dict[str, Any]]:
     candidates: List[Path] = []
     for ext in ("*.json", "*.jsonl", "*.txt", "*.md", "*.csv"):
         for p in base_dir.rglob(ext):
-            if any(part in {".venv", ".git", ".idea", "__pycache__", "mychroma"} for part in p.parts):
+            if _is_excluded_path(p):
                 continue
             candidates.append(p)
 

@@ -19,8 +19,11 @@ load_dotenv()
 
 
 def get_openai_api_key() -> str:
-    if "OPENAI_API_KEY" in st.secrets and st.secrets["OPENAI_API_KEY"]:
-        return str(st.secrets["OPENAI_API_KEY"])
+    try:
+        if "OPENAI_API_KEY" in st.secrets and st.secrets["OPENAI_API_KEY"]:
+            return str(st.secrets["OPENAI_API_KEY"])
+    except Exception:
+        pass
     return os.getenv("OPENAI_API_KEY", "")
 
 
